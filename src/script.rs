@@ -134,6 +134,9 @@ pub enum Event {
     Completions {
         generation: u32,
         items: Vec<Completion>,
+        /// The call's `message` option: a note on the query, shown where
+        /// the completions would be when there are none.
+        message: Option<String>,
     },
 }
 
@@ -355,9 +358,11 @@ fn strip_escapes(text: &str) -> String {
 ///
 /// Each row it prints is one: the text is what the list shows, and `info`
 /// the whole query that Tab puts in, the text itself when there is none.
-/// Menu options are ignored. Completions run beside the menu's own call
-/// and never replace its rows. The caller gets the child to kill and reap,
-/// since a newer query makes its answer worthless.
+/// Of the menu options only `message` counts, as a note on the query for a
+/// call with nothing to complete: why it does not parse, say. Completions
+/// run beside the menu's own call and never replace its rows or change its
+/// options. The caller gets the child to kill and reap, since a newer query
+/// makes its answer worthless.
 pub fn complete(
     script: &Path,
     call: Call,
@@ -368,16 +373,31 @@ pub fn complete(
     let stdout = child.stdout.take().expect("stdout is piped");
     thread::spawn(move || {
         let mut items = Vec::new();
-        let _ = format::feed(BufReader::new(stdout), Format::Rofi, None, |line| {
-            if let Line::Row(row) = line {
-                let query = row.info().map_or_else(|| row.text.clone(), str::to_owned);
-                items.push(Completion {
-                    label: row.text,
-                    query,
-                });
-            }
+        let mut message = None;
+        let _ = format::feed(
+            BufReader::new(stdout),
+            Format::Rofi,
+            None,
+            |line| match line {
+                Line::Row(row) => {
+                    let query = row.info().map_or_else(|| row.text.clone(), str::to_owned);
+                    items.push(Completion {
+                        label: row.text,
+                        query,
+                    });
+                }
+                // An empty one is no note, where a menu's is an empty box.
+                Line::Mode(key, value) if key == "message" => {
+                    message = Some(value).filter(|note| !note.is_empty());
+                }
+                Line::Mode(..) => {}
+            },
+        );
+        send(Event::Completions {
+            generation,
+            items,
+            message,
         });
-        send(Event::Completions { generation, items });
     });
     Ok(child)
 }
@@ -554,9 +574,35 @@ mod tests {
 
     #[test]
     fn completions_take_info_as_the_query() {
+        let script = r"printf '\0prompt\037ignored\nwhere\0info\037ls | where\n'; echo $ROFI_RETV";
+        let item = |label: &str, query: &str| Completion {
+            label: label.into(),
+            query: query.into(),
+        };
+        assert!(matches!(
+            completions(script),
+            Event::Completions { generation: 3, items, message: None }
+                if items == [item("where", "ls | where"), item("20", "20")]
+        ));
+    }
+
+    #[test]
+    fn completions_take_a_message_as_their_note() {
+        let event = completions(r"printf '\0message\037unknown unit\n'");
+        assert!(matches!(
+            event,
+            Event::Completions { items, message: Some(note), .. }
+                if items.is_empty() && note == "unknown unit"
+        ));
+        // An empty one is none, so a script can print it unconditionally.
+        let event = completions(r"printf '\0message\037\n'");
+        assert!(matches!(event, Event::Completions { message: None, .. }));
+    }
+
+    /// What a completion call of `script` sends, asked as generation 3.
+    fn completions(script: &str) -> Event {
         use std::sync::mpsc;
 
-        let script = r"printf '\0prompt\037ignored\nwhere\0info\037ls | where\n'; echo $ROFI_RETV";
         let (sender, receiver) = mpsc::channel();
         let call = Call {
             retv: Retv::Complete,
@@ -573,15 +619,7 @@ mod tests {
         let event = receiver.recv().unwrap();
         let _ = child.wait();
         let _ = std::fs::remove_file(path);
-        let item = |label: &str, query: &str| Completion {
-            label: label.into(),
-            query: query.into(),
-        };
-        assert!(matches!(
-            event,
-            Event::Completions { generation: 3, items }
-                if items == [item("where", "ls | where"), item("20", "20")]
-        ));
+        event
     }
 
     #[test]

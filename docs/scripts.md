@@ -83,8 +83,12 @@ again with `ROFI_RETV` 20 and the query as the argument (and in
 text is the label, its `info` the whole query Tab puts in, the text itself
 when it has none. Repeated Tabs cycle through them, and Enter keeps the
 one put in and closes the box rather than submitting. These calls run beside
-the menu and never replace its rows; whatever else the script prints is
-ignored.
+the menu and never replace its rows or change its options.
+
+A call with nothing to complete can say why with `message`, which shows
+on one line where the completions would be, until the query changes: a
+calculator names what is wrong with the expression so far. With rows
+printed too, the rows win.
 
 A script whose first line is `{"sieb": 1}` writes the rest as JSON rows
 instead, in the same shape as [`--json`](dmenu.md#json) input.

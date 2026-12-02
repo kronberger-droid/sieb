@@ -263,6 +263,33 @@ mod tests {
         // Its spacing stays, on the lines that are not cut.
         assert_eq!(wrapped(Some("a: b    c: d"), 12.0), ["a: b    c: d"]);
     }
+
+    #[test]
+    fn message_box_shows_completions_then_their_note_then_the_menu() {
+        let wrapped = Wrapped::new(Some("Enter: copy"), 20.0, |line| line.len() as f32);
+        let mut completions = Completions::default();
+        assert_eq!(message(&wrapped, &completions), (vec!["Enter: copy"], None));
+        assert!(!completions.shown());
+
+        completions.note = Some("unknown unit".into());
+        assert_eq!(
+            message(&wrapped, &completions),
+            (vec!["unknown unit"], None)
+        );
+        assert!(completions.shown());
+
+        completions.items = vec![script::Completion {
+            label: "3 m".into(),
+            query: "3 m".into(),
+        }];
+        completions.labels = "3 m".into();
+        completions.marks.push(0..3);
+        assert_eq!(message(&wrapped, &completions), (vec!["3 m"], Some(0..3)));
+
+        // A new query drops both, and the menu's message is back.
+        completions.forget();
+        assert_eq!(message(&wrapped, &completions), (vec!["Enter: copy"], None));
+    }
 }
 
 /// The menu of a call that is not shown yet: the rows printed so far and
@@ -290,18 +317,21 @@ const DOT: &str = "\u{2022}";
 const NO_FOCUS: &str = "no keyboard: typing goes elsewhere";
 
 /// The message box's lines: completions while there are any, so they show
-/// where the script's own words would be, else the script's. With
-/// completions, also the span of the one Tab puts in next. Fields rather
-/// than the app, so drawing can hold it while the matcher lends out rows.
+/// where the script's own words would be, else the note their call left on
+/// the query, else the menu's message. With completions, also the span of
+/// the one Tab puts in next. Fields rather than the app, so drawing can
+/// hold it while the matcher lends out rows.
 fn message<'a>(
     wrapped: &'a Wrapped,
     completions: &'a Completions,
 ) -> (Vec<&'a str>, Option<std::ops::Range<usize>>) {
-    if completions.items.is_empty() {
-        (wrapped.lines.iter().map(String::as_str).collect(), None)
-    } else {
+    if !completions.items.is_empty() {
         let next = completions.marks.get(completions.next).cloned();
         (vec![&completions.labels], next)
+    } else if let Some(note) = &completions.note {
+        (vec![note], None)
+    } else {
+        (wrapped.lines.iter().map(String::as_str).collect(), None)
     }
 }
 
@@ -373,6 +403,9 @@ struct Completions {
     /// and where in it each one is, to mark the one Tab puts in next.
     labels: String,
     marks: Vec<std::ops::Range<usize>>,
+    /// The `message` of the call that answered: a note on the query, one
+    /// line, shown while there is nothing to complete it with.
+    note: Option<String>,
     /// The one the next Tab puts in. Repeated Tabs cycle, since putting one
     /// in does not ask again.
     next: usize,
@@ -389,9 +422,15 @@ impl Completions {
     fn forget(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.items.clear();
+        self.note = None;
         self.next = 0;
         self.cycling = false;
         self.reap();
+    }
+
+    /// Whether the message box is theirs: for completions or for the note.
+    fn shown(&self) -> bool {
+        !self.items.is_empty() || self.note.is_some()
     }
 
     fn reap(&mut self) {
@@ -1293,7 +1332,11 @@ impl App {
                     self.redraw();
                 }
             }
-            script::Event::Completions { generation, items } => {
+            script::Event::Completions {
+                generation,
+                items,
+                message,
+            } => {
                 let completions = &mut self.completions;
                 if generation == completions.generation {
                     completions.reap();
@@ -1308,6 +1351,7 @@ impl App {
                         completions.marks.push(start..completions.labels.len());
                     }
                     completions.items = items;
+                    completions.note = message;
                     self.redraw();
                 }
             }
@@ -1511,12 +1555,13 @@ impl App {
             lines: self.menu.lines.unwrap_or(theme.lines),
             ..theme
         };
-        // Completions come and go while typing; in a box of their own they
-        // take list rows, so the panel does not jump with every keystroke.
-        if self.completions.items.is_empty() {
-            layout
-        } else {
+        // Completions and their note come and go while typing; in a box of
+        // their own they take list rows, so the panel does not jump with
+        // every keystroke.
+        if self.completions.shown() {
             layout.message_over_list()
+        } else {
+            layout
         }
     }
 
