@@ -1669,9 +1669,13 @@ impl App {
         self.picker.fit(layout.lines, matched);
         let scroll = self.picker.scroll();
         let busy = self.busy();
-        // A notice's rows are text to read: none of them is marked.
-        let selected = (matched > 0 && self.notice.is_none())
-            .then(|| (self.picker.selected() - scroll) as usize);
+        // The bar says what Enter takes, so a row that cannot be picked
+        // goes without it: a heading, or the text of a notice. The
+        // selection is still there and moves the list along.
+        let selected = self.picker.selected();
+        let pickable = |entry: &matcher::Entry| entry.row.selectable;
+        let selected = (matched > 0 && self.matcher.get(selected).is_some_and(pickable))
+            .then(|| (selected - scroll) as usize);
         let (message, message_mark) = message(&self.wrapped, &self.completions);
         let rows = self.matcher.window(scroll, self.picker.lines());
         // Password mode draws a dot per character and never the secret, so
