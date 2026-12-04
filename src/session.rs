@@ -7,7 +7,9 @@
 //! menu before it stays up meanwhile. A menu that asks for a selection
 //! waits a little longer, for that row. Before the first menu there is
 //! nothing to leave up, so the panel itself stays closed: see
-//! [`Session::opening`].
+//! [`Session::opening`]. Nor has the first call a pick to act on, so one
+//! that sets up a menu and prints no rows means an empty list: see
+//! [`Session::done`].
 
 use crate::script::{Call, Retv};
 
@@ -77,7 +79,7 @@ pub enum FirstRow<M> {
 /// What the end of a call leads to.
 #[derive(Debug, PartialEq)]
 pub enum Done<M> {
-    /// It printed nothing: the script has acted, and sieb is done too.
+    /// It printed no rows: the script has acted, and sieb is done too.
     Ended,
     /// Its menu shows now, with every row it is going to get.
     Show(Shown<M>),
@@ -209,12 +211,20 @@ impl<M> Session<M> {
         open
     }
 
-    /// `call`'s script has exited, every row printed.
-    pub fn done(&mut self, call: u32) -> Done<M> {
+    /// `call`'s script has exited, every row printed. `is_menu` tells
+    /// whether a call without rows set up a menu all the same, by setting
+    /// an option of it. Only the first call is asked: a calculator's menu
+    /// is a prompt over an empty list. After a pick the same output is a
+    /// script that prints its prompt before it looks at what was picked,
+    /// as rofi scripts do, and then acts.
+    pub fn done(&mut self, call: u32, is_menu: impl FnOnce(&M) -> bool) -> Done<M> {
         match self.take(call) {
             // A mode with nothing to list still gets its screen, and a
             // held menu has every row it is going to get.
             Some(running) if running.is_switch() || running.held => Done::Show(self.show(running)),
+            Some(running) if running.id == FIRST_CALL && is_menu(&running.menu) => {
+                Done::Show(self.show(running))
+            }
             // Rows would have shown the menu already.
             Some(_) => Done::Ended,
             None if self.is_visible(call) => Done::Complete,
@@ -263,6 +273,11 @@ mod tests {
         menu.1
     }
 
+    /// A call that set no option: without rows it is no menu.
+    fn bare(_: &Menu) -> bool {
+        false
+    }
+
     fn shown(name: &'static str, keep_query: bool) -> Shown<Menu> {
         Shown {
             menu: plain(name),
@@ -275,7 +290,7 @@ mod tests {
         let mut session = Session::default();
         let first = session.begin(Retv::Initial, plain("first"));
         session.first_row(first, wants);
-        session.done(first);
+        session.done(first, bare);
         session
     }
 
@@ -291,7 +306,7 @@ mod tests {
         );
         assert!(!session.opening());
         assert!(session.idle() && session.is_visible(call));
-        assert_eq!(session.done(call), Done::Complete);
+        assert_eq!(session.done(call, bare), Done::Complete);
     }
 
     #[test]
@@ -310,12 +325,27 @@ mod tests {
         let call = session.begin(Retv::Entry, plain("action"));
         // The menu before it is still the one on screen.
         assert!(!session.is_visible(call));
-        assert_eq!(session.done(call), Done::Ended);
+        assert_eq!(session.done(call, bare), Done::Ended);
         // The very first call may do the same, with the panel never open.
         let mut session = Session::default();
         let call = session.begin(Retv::Initial, plain("first"));
-        assert_eq!(session.done(call), Done::Ended);
+        assert_eq!(session.done(call, bare), Done::Ended);
         assert!(session.opening());
+    }
+
+    #[test]
+    fn first_call_with_options_and_no_rows_is_an_empty_menu() {
+        let mut session = Session::default();
+        let call = session.begin(Retv::Initial, plain("calc"));
+        assert_eq!(
+            session.done(call, |_| true),
+            Done::Show(shown("calc", true))
+        );
+        assert!(!session.opening() && session.is_visible(call));
+        // After a pick the same output is a script that has acted: rofi
+        // scripts print their prompt before they look at the pick.
+        let call = session.begin(Retv::Entry, plain("action"));
+        assert_eq!(session.done(call, |_| true), Done::Ended);
     }
 
     #[test]
@@ -330,7 +360,7 @@ mod tests {
         assert!(!session.opening());
         // Its clock runs out later and finds nothing left to do.
         assert_eq!(session.hold_expired(call), None);
-        assert_eq!(session.done(call), Done::Complete);
+        assert_eq!(session.done(call, bare), Done::Complete);
     }
 
     #[test]
@@ -343,7 +373,7 @@ mod tests {
         let call = session.begin(Retv::Entry, selecting("short"));
         session.first_row(call, wants);
         // Fewer rows than the rank asked for: it shows with what it has.
-        assert!(matches!(session.done(call), Done::Show(_)));
+        assert!(matches!(session.done(call, bare), Done::Show(_)));
     }
 
     #[test]
@@ -364,7 +394,7 @@ mod tests {
         );
         // A mode with nothing to list still gets its screen.
         let call = session.begin(Retv::Initial, plain("empty"));
-        assert_eq!(session.done(call), Done::Show(shown("empty", true)));
+        assert_eq!(session.done(call, bare), Done::Show(shown("empty", true)));
     }
 
     #[test]
@@ -374,7 +404,7 @@ mod tests {
         let new = session.begin(Retv::Initial, plain("new"));
         assert_eq!(session.first_row(old, wants), FirstRow::Stale);
         assert_eq!(session.hold_expired(old), None);
-        assert_eq!(session.done(old), Done::Stale);
+        assert_eq!(session.done(old, bare), Done::Stale);
         assert!(session.pending_mut(old).is_none());
         assert_eq!(session.pending_mut(new), Some(&mut plain("new")));
     }

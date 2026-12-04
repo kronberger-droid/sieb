@@ -297,6 +297,9 @@ mod tests {
 struct Incoming {
     matcher: Matcher,
     menu: Menu,
+    /// The call set an option of its menu, which makes a first call
+    /// without rows a menu with an empty list rather than nothing.
+    options: bool,
 }
 
 impl Incoming {
@@ -1272,7 +1275,7 @@ impl App {
 
     /// Puts a call's menu on screen, when the session says it is time.
     fn show(&mut self, shown: Shown<Incoming>) {
-        let Incoming { matcher, menu } = shown.menu;
+        let Incoming { matcher, menu, .. } = shown.menu;
         let keep_query = shown.keep_query || menu.keep_filter;
         self.matcher = matcher;
         self.menu = menu;
@@ -1322,7 +1325,7 @@ impl App {
                     self.warned.push(key.clone());
                 }
                 if let Some(incoming) = script.session.pending_mut(call) {
-                    incoming.menu.set(&key, value);
+                    incoming.options |= incoming.menu.set(&key, value);
                 } else if script.session.is_visible(call) {
                     self.menu.set(&key, value);
                     if key == "no-filter" {
@@ -1381,7 +1384,10 @@ impl App {
                 stderr,
             } => {
                 let path = script.path().display().to_string();
-                let on_screen = match script.session.done(call) {
+                // A script that failed has no menu to show, whatever it set
+                // on the way: its first call still ends in the error panel.
+                let is_menu = |incoming: &Incoming| incoming.options && status.success();
+                let on_screen = match script.session.done(call, is_menu) {
                     Done::Ended => {
                         debug_assert_eq!(rows, 0);
                         self.outcome = Some(if status.success() {
@@ -1780,6 +1786,7 @@ impl ScriptState {
         let incoming = Incoming {
             matcher,
             menu: Menu::default(),
+            options: false,
         };
         let id = self.session.begin(call.retv, incoming);
         let events = self.events.clone();

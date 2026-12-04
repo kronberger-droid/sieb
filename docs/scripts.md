@@ -6,7 +6,12 @@ scripts run unchanged:
 1. sieb runs the script with no argument. What it prints is the first menu.
 2. On a pick, sieb runs it again with the picked row as its argument. What
    that call prints replaces the menu.
-3. A call that prints nothing ends sieb.
+3. A call that prints no rows ends sieb.
+
+The first call may set menu options and print no rows: its menu opens
+with an empty list, for a script that works on typed text alone, as a
+calculator does. After a pick that is not so, since many rofi scripts
+print their prompt before they look at what was picked.
 
 The script sees why it was called in `ROFI_RETV` (0 initial, 1 a row, 2
 typed text, 10 either picked with Ctrl+Enter, as rofi's first custom key,
